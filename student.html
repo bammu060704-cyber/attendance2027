@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>현장실습 출석체크</title>
+<style>
+body{max-width:440px;margin:auto;padding:16px;font:16px/1.6 system-ui,sans-serif}
+input,select,button{box-sizing:border-box;width:100%;font:inherit;padding:10px;margin-top:8px}
+button{background:#0b6b57;color:#fff;border:0;border-radius:8px}
+#map{height:260px;margin-top:8px}
+#list button{width:auto;margin-left:8px;padding:4px 10px}
+.code{font-size:3rem;text-align:center;font-weight:800}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<h1>현장실습 출석체크</h1>
+<p id="msg" role="status"></p>
+
+<div id="student" hidden>
+<div id="perm"><p>출석 버튼을 누를 때 현재 위치를 한 번 읽어 서버에 저장합니다. 동의하면 아래를 눌러 주세요.</p><button id="allow">동의하고 위치 권한 켜기</button></div>
+<div id="join" hidden><input id="jc" placeholder="반"><input id="jn" placeholder="이름"><button id="joinBtn">가입하기</button></div>
+<div id="check" hidden><h2 id="who"></h2><input id="cc" placeholder="반"><input id="cn" placeholder="이름"><input id="code" inputmode="numeric" maxlength="4" placeholder="인증번호"><button id="send">출석체크</button></div>
+</div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+// Firebase 콘솔의 웹 앱 설정값으로 바꾸세요
+firebase.initializeApp({apiKey:"AIzaSyAh5i_V6dLN6zt8wwI6yCUtMnvpZVYRTuc",authDomain:"attendance-ad597.firebaseapp.com",projectId:"attendance-ad597",appId:"1:212448472488:web:c4d7d3f4dd43f5c8c5819d"});
+const auth=firebase.auth(),db=firebase.firestore();
+const $=id=>document.getElementById(id);
+const say=t=>$("msg").textContent=t;
+const fail=e=>say("처리하지 못했어요: "+e.message);
+const locate=()=>new Promise((ok,no)=>navigator.geolocation.getCurrentPosition(p=>ok(p.coords),no,{enableHighAccuracy:true,timeout:15000,maximumAge:0}));
+let me;
+auth.onAuthStateChanged(u=>{
+  if(!u)auth.signInAnonymously().catch(fail);
+  else if(u.email)say("교수 로그인 상태예요. 다른 브라우저에서 열어 주세요.");
+  else $("student").hidden=false;
+});
+$("allow").onclick=async()=>{
+  try{
+    await locate();
+    const d=await db.doc("students/"+auth.currentUser.uid).get();
+    $("perm").hidden=true;
+    d.exists?joined(d.data()):$("join").hidden=false;
+  }catch(e){say("위치 권한을 켜야 가입할 수 있어요.")}
+};
+function joined(s){me=s;$("join").hidden=true;$("check").hidden=false;$("who").textContent=s.cls+" "+s.name+" 님"}
+$("joinBtn").onclick=()=>{
+  const s={cls:$("jc").value.trim(),name:$("jn").value.trim()};
+  if(!s.cls||!s.name)return say("반과 이름을 입력해 주세요.");
+  db.doc("students/"+auth.currentUser.uid).set(s).then(()=>joined(s)).catch(fail);
+};
+$("send").onclick=async()=>{
+  const cls=$("cc").value.trim(),name=$("cn").value.trim(),uid=auth.currentUser.uid;
+  if(cls!==me.cls||name!==me.name)return say("가입한 반/이름과 달라요.");
+  try{
+    const s=(await db.doc("session/current").get()).data();
+    if(!s||!s.open)return say("출석이 열려 있지 않아요.");
+    say("위치 확인 중…");
+    const c=await locate();
+    await db.doc(`attendance/${s.sid}_${uid}`).set({uid,sid:s.sid,cls,name,code:$("code").value,lat:c.latitude,lng:c.longitude});
+    say("출석이 완료됐어요.");
+  }catch(e){say("출석 실패: 위치 권한, 거리, 인증번호를 확인해 주세요. 이미 출석했을 수도 있어요.")}
+};
+
+</script>
+</body>
+</html>

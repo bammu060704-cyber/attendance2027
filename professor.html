@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>출석 관리 (교수님)</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+body{max-width:440px;margin:auto;padding:16px;font:16px/1.6 system-ui,sans-serif}
+input,select,button{box-sizing:border-box;width:100%;font:inherit;padding:10px;margin-top:8px}
+button{background:#0b6b57;color:#fff;border:0;border-radius:8px}
+#map{height:260px;margin-top:8px}
+#list button{width:auto;margin-left:8px;padding:4px 10px}
+.code{font-size:3rem;text-align:center;font-weight:800}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<h1>현장실습 출석체크</h1>
+<p id="msg" role="status"></p>
+
+<div id="login" hidden><input id="email" type="email" placeholder="교수 이메일"><input id="pw" type="password" placeholder="비밀번호"><button id="loginBtn">로그인</button></div>
+
+<div id="prof" hidden>
+<h2>장소 등록</h2><p>지도를 눌러 실습 장소를 선택하세요.</p>
+<div id="map"></div>
+<input id="pn" placeholder="장소 이름"><input id="pr" type="number" value="100" min="10" aria-label="인정 반경(m)"><button id="add">장소 등록</button>
+<h2>출석</h2><select id="place"></select><button id="start">출석 시작</button><button id="stop">출석 마감</button>
+<div id="codeView" class="code"></div><ul id="list"></ul>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+// Firebase 콘솔의 웹 앱 설정값으로 바꾸세요
+firebase.initializeApp({apiKey:"AIzaSyAh5i_V6dLN6zt8wwI6yCUtMnvpZVYRTuc",authDomain:"attendance-ad597.firebaseapp.com",projectId:"attendance-ad597",appId:"1:212448472488:web:c4d7d3f4dd43f5c8c5819d"});
+const auth=firebase.auth(),db=firebase.firestore();
+const $=id=>document.getElementById(id);
+const say=t=>$("msg").textContent=t;
+const fail=e=>say("처리하지 못했어요: "+e.message);
+let session,places=[],students=[],present={},unsub,started=false;
+
+auth.onAuthStateChanged(u=>{
+  const ok=!!(u&&u.email);
+  $("login").hidden=ok;$("prof").hidden=!ok;
+  if(ok&&!started){started=true;professor()}
+});
+$("loginBtn").onclick=()=>auth.signInWithEmailAndPassword($("email").value,$("pw").value).catch(fail);
+
+// 교수
+function professor(){
+  const map=L.map("map").setView([37.5665,126.978],13);
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{attribution:"© OpenStreetMap contributors"}).addTo(map);
+  map.locate({setView:true,maxZoom:17});
+  let pin,circle;
+  map.on("click",e=>{
+    if(pin){pin.remove();circle.remove()}
+    pin=L.circleMarker(e.latlng).addTo(map);
+    circle=L.circle(e.latlng,{radius:+$("pr").value}).addTo(map);
+  });
+  $("add").onclick=()=>{
+    if(!pin||!$("pn").value.trim())return say("지도에서 위치를 고르고 이름을 입력해 주세요.");
+    const {lat,lng}=pin.getLatLng();
+    db.collection("places").add({name:$("pn").value.trim(),lat,lng,r:+$("pr").value}).then(()=>say("장소를 등록했어요.")).catch(fail);
+  };
+  db.collection("places").onSnapshot(q=>{places=q.docs.map(d=>d.data());$("place").replaceChildren(...places.map((p,i)=>new Option(`${p.name} (${p.r}m)`,i)))},fail);
+  db.collection("students").onSnapshot(q=>{students=q.docs.map(d=>({uid:d.id,...d.data()}));draw()},fail);
+  db.doc("session/current").onSnapshot(d=>{
+    session=d.data();present={};if(unsub)unsub();
+    if(session)unsub=db.collection("attendance").where("sid","==",session.sid).onSnapshot(q=>{present={};q.forEach(a=>present[a.data().uid]=true);draw()},fail);
+    db.doc("secret/current").get().then(c=>$("codeView").textContent=session&&session.open?c.data().code:"").catch(fail);
+    draw();
+  },fail);
+  $("start").onclick=()=>{
+    const p=places[$("place").value];if(!p)return say("장소를 먼저 등록해 주세요.");
+    const b=db.batch();
+    b.set(db.doc("secret/current"),{code:String(Math.floor(1000+Math.random()*9000))});
+    b.set(db.doc("session/current"),{open:true,sid:String(Date.now()),lat:p.lat,lng:p.lng,r:p.r});
+    b.commit().then(()=>say("출석을 시작했어요.")).catch(fail);
+  };
+  $("stop").onclick=()=>db.doc("session/current").update({open:false}).then(()=>say("마감했어요.")).catch(fail);
+}
+function draw(){
+  $("list").replaceChildren(...students.map(s=>{
+    const li=document.createElement("li"),b=document.createElement("button");
+    li.append(`${s.cls} ${s.name}`,b);b.textContent=present[s.uid]?"출석":"미출석";
+    b.onclick=()=>{
+      if(!session)return;
+      const ref=db.doc(`attendance/${session.sid}_${s.uid}`);
+      (present[s.uid]?ref.delete():ref.set({uid:s.uid,sid:session.sid,cls:s.cls,name:s.name,manual:true})).catch(fail);
+    };
+    return li}));
+}
+</script>
+</body>
+</html>
