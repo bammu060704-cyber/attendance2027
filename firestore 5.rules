@@ -1,0 +1,54 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function prof() {
+      return request.auth != null && request.auth.token.email == 'bammu060704@gmail.com';
+    }
+    function school() {
+      return request.auth != null && request.auth.token.email_verified == true
+        && request.auth.token.email.lower().matches('.*@itc[.]ac[.]kr');
+    }
+    function doc_(path) {
+      return get(/databases/$(db)/documents/$(path[0])/$(path[1])).data;
+    }
+
+    match /places/{id} { allow read, write: if prof(); }
+    match /secret/{id} { allow read, write: if prof(); }
+    match /session/{id} {
+      allow read: if school() || prof();
+      allow write: if prof();
+    }
+    match /sessions/{id} { allow read, write: if prof(); }
+    match /roster/{id} {
+      allow read, write: if prof();
+      allow update: if school()
+        && !('uid' in resource.data)
+        && request.resource.data.try == resource.data.pin
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid','try'])
+        && request.resource.data.uid == request.auth.uid;
+    }
+    match /students/{uid} {
+      allow read: if prof() || request.auth.uid == uid;
+      allow create: if school() && request.auth.uid == uid
+        && getAfter(/databases/$(db)/documents/roster/$(request.resource.data.cls + '_' + request.resource.data.name)).data.uid == uid;
+    }
+    match /attendance/{id} {
+      allow read, write: if prof();
+      // 서버에서 본인, 반/이름, 인증번호, 거리를 확인
+      allow create: if school()
+        && request.resource.data.keys().hasOnly(['uid','sid','cls','name','code','lat','lng','at'])
+        && request.resource.data.at == request.time
+        && request.resource.data.uid == request.auth.uid
+        && id == request.resource.data.sid + '_' + request.auth.uid
+        && doc_(['session', request.resource.data.cls]).open == true
+        && request.resource.data.sid == doc_(['session', request.resource.data.cls]).sid
+        && request.resource.data.cls == doc_(['students', request.auth.uid]).cls
+        && request.resource.data.name == doc_(['students', request.auth.uid]).name
+        && request.resource.data.code == doc_(['secret', request.resource.data.cls]).code
+        && latlng.value(request.resource.data.lat, request.resource.data.lng)
+             .distance(latlng.value(doc_(['session', request.resource.data.cls]).lat,
+                                    doc_(['session', request.resource.data.cls]).lng))
+           <= doc_(['session', request.resource.data.cls]).r;
+    }
+  }
+}
