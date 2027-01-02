@@ -1,0 +1,107 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>출석 관리 (교수님)</title><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"><script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+body{max-width:440px;margin:auto;padding:16px;font:16px/1.6 system-ui,sans-serif;background:#eef4f2;color:#17302a}
+h1{font-size:1.4rem;background:#0b6b57;color:#fff;padding:16px;border-radius:14px}
+h2{font-size:1.1rem}h3{margin:16px 0 4px;font-size:1rem;color:#0b6b57}
+#student,#login,#prof{background:#fff;padding:16px;border-radius:14px}
+input,select,button{box-sizing:border-box;width:100%;font:inherit;padding:12px;margin-top:8px;border:1px solid #c5d5cf;border-radius:10px}
+button{background:#0b6b57;color:#fff;border:0;font-weight:700}
+#map{height:260px;margin-top:8px;border-radius:10px}
+ul{list-style:none;padding:0;margin:0}
+li{display:flex;justify-content:space-between;align-items:center;border-top:1px solid #dde8e4;padding:6px 0}
+li button{width:auto;margin:0;padding:6px 14px}
+.no{background:#e4e9e7;color:#444}.late{background:#f2b233;color:#3a2600}
+.code{font-size:3rem;text-align:center;font-weight:800;letter-spacing:.2em}
+[hidden]{display:none}
+</style></head><body><h1>출석 관리 (교수님)</h1><p id="msg" role="status"></p>
+<div id="login" hidden><input id="email" type="email" placeholder="교수 이메일"><input id="pw" type="password" placeholder="비밀번호"><button id="loginBtn">로그인</button></div>
+<div id="prof" hidden><h2>반 선택</h2><select id="cls"><option>A반</option><option>B반</option><option>C반</option><option>D반</option><option>E반</option><option>G반</option></select>
+<h2>명단 등록</h2><textarea id="names" rows="4" style="width:100%" placeholder="이름을 줄바꿈이나 쉼표로 구분 (30명 한 번에)"></textarea><button id="save">이 반 명단 저장</button>
+<button id="pins">미가입 학생 가입코드 보기/숨기기</button><pre id="pinList" hidden></pre><h2>장소 등록</h2><div id="map"></div><input id="pn" placeholder="장소 이름"><input id="pr" type="number" value="100" min="10" aria-label="반경(m)"><button id="add">장소 등록</button>
+<h2>출석</h2><label>위치 기준<select id="mode"><option value="place">1. 등록한 실습 장소</option><option value="me">2. 교수님 현재 위치</option></select></label><select id="place"></select><label id="hrBox" hidden>인정 반경(m)<input id="hr" type="number" value="100" min="10"></label><label>지각 기준(분)<input id="late" type="number" value="10" min="0"></label><button id="start">출석 시작</button><button id="stop">출석 마감</button><div id="codeView" class="code"></div>
+<h2>출석 기록</h2><select id="history"></select><h2 id="count"></h2><ul id="list"></ul></div>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+firebase.initializeApp({apiKey:"AIzaSyAh5i_V6dLN6zt8wwI6yCUtMnvpZVYRTuc",authDomain:"attendance-ad597.firebaseapp.com",projectId:"attendance-ad597",appId:"1:212448472488:web:c4d7d3f4dd43f5c8c5819d"});
+const auth=firebase.auth(),db=firebase.firestore(),$=i=>document.getElementById(i),say=t=>$("msg").textContent=t,fail=e=>say("처리하지 못했어요: "+e.message),norm=s=>s.replace(/\s/g,""),stamp=()=>firebase.firestore.FieldValue.serverTimestamp();
+let places=[],roster=[],all=[],opens={},codes={},present={},sel,unsub,started,map,pin,circle;
+const cls=()=>$("cls").value,data=d=>d.data({serverTimestamps:"estimate"});
+$("loginBtn").onclick=()=>auth.signInWithEmailAndPassword($("email").value,$("pw").value).catch(fail);
+auth.onAuthStateChanged(u=>{const ok=!!(u&&u.email);$("login").hidden=ok;$("prof").hidden=!ok;if(ok&&!started){started=true;run()}});
+function pick(id){
+  sel=id;if(unsub)unsub();present={};draw();
+  if(sel)unsub=db.collection("attendance").where("sid","==",sel).onSnapshot(q=>{present={};q.forEach(a=>present[a.data().name]={...data(a),ref:a.ref});draw()},fail);
+}
+function history(){
+  const list=all.filter(x=>x.cls===cls());
+  $("history").replaceChildren(...list.map(x=>new Option(x.start.toDate().toLocaleString("ko-KR",{dateStyle:"medium",timeStyle:"short"})+" "+x.place,x.sid)));
+  pick(list[0]&&list[0].sid);
+}
+function code(){$("codeView").textContent=opens[cls()]?codes[cls()]||"":""}
+function draw(){
+  const x=all.find(v=>v.sid===sel),n={"출석":0,"지각":0,"미출석":0};
+  $("list").replaceChildren(...roster.filter(s=>s.cls===cls()).sort((a,b)=>a.name.localeCompare(b.name,"ko")).map(s=>{
+    const a=present[s.name],t=!a?"미출석":a.status||(x&&a.at.toMillis()-x.start.toMillis()>x.late*60000?"지각":"출석");n[t]++;
+    const li=document.createElement("li"),span=document.createElement("span"),b=document.createElement("button");
+    span.textContent=s.name+(s.uid?"":" (미가입)")+(a?" · "+(a.manual?"수동 처리":a.at.toDate().toLocaleTimeString("ko-KR")):"");
+    b.textContent=t;b.className=t==="미출석"?"no":t==="지각"?"late":"";
+    b.onclick=()=>{
+      if(!sel)return say("먼저 출석을 시작해 주세요.");
+      let job;
+      if(!a)job=db.doc(`attendance/${sel}_${s.name}`).set({sid:sel,cls:s.cls,name:s.name,status:"출석",manual:true});
+      else if(t==="출석")job=a.ref.update({status:"지각"});
+      else{if(!confirm(s.name+" 학생의 출석 기록을 지울까요?"))return;job=a.ref.delete()}
+      job.catch(fail);
+    };
+    li.append(span,b);return li}));
+  $("count").textContent=`출석 ${n["출석"]} · 지각 ${n["지각"]} · 미출석 ${n["미출석"]}`;
+}
+function run(){
+  map=L.map("map").setView([37.5665,126.978],13);
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{attribution:"© OpenStreetMap contributors"}).addTo(map);
+  map.locate({setView:true,maxZoom:17});
+  map.on("click",e=>{if(pin){pin.remove();circle.remove()}pin=L.circleMarker(e.latlng).addTo(map);circle=L.circle(e.latlng,{radius:+$("pr").value}).addTo(map)});
+  db.collection("places").onSnapshot(q=>{places=q.docs.map(d=>d.data());$("place").replaceChildren(...places.map((p,i)=>new Option(`${p.name} (${p.r}m)`,i)))},fail);
+  db.collection("roster").onSnapshot(q=>{roster=q.docs.map(d=>d.data());draw()},fail);
+  db.collection("sessions").orderBy("start","desc").onSnapshot(q=>{all=q.docs.map(data);history()},fail);
+  db.collection("session").onSnapshot(q=>{q.forEach(d=>opens[d.id]=d.data().open);code()},fail);
+  db.collection("secret").onSnapshot(q=>{q.forEach(d=>codes[d.id]=d.data().code);code()},fail);
+}
+const pinText=()=>$("pinList").textContent=roster.filter(s=>s.cls===cls()&&!s.uid).map(s=>`${s.name}  ${s.pin||"(다시 저장 필요)"}`).join("\n")||"미가입 학생이 없어요.";
+$("pins").onclick=()=>{pinText();$("pinList").hidden=!$("pinList").hidden};
+$("cls").onchange=()=>{$("pinList").hidden=true;history();code()};
+$("history").onchange=()=>pick($("history").value);
+$("save").onclick=()=>{
+  const list=$("names").value.split(/[\n,]/).map(norm).filter(Boolean);if(!list.length)return say("이름을 입력해 주세요.");
+  const b=db.batch();const old=list.filter(name=>roster.some(s=>s.cls===cls()&&s.name===name));
+  if(old.length&&!confirm(old.length+"명은 이미 명단에 있어요. 가입을 초기화하고 새 코드를 만들까요?"))return;
+  list.forEach(name=>{
+    const o=roster.find(s=>s.cls===cls()&&s.name===name);if(o&&o.uid)b.delete(db.doc("students/"+o.uid));
+    b.set(db.doc(`roster/${cls()}_${name}`),{cls:cls(),name,pin:String(100000+crypto.getRandomValues(new Uint32Array(1))[0]%900000)});
+  });
+  b.commit().then(()=>{$("names").value="";say(cls()+" "+list.length+"명 저장했어요.")}).catch(fail);
+};
+$("add").onclick=()=>{
+  if(!pin||!$("pn").value.trim())return say("지도에서 위치를 고르고 이름을 입력해 주세요.");
+  const {lat,lng}=pin.getLatLng();
+  db.collection("places").add({name:$("pn").value.trim(),lat,lng,r:+$("pr").value}).then(()=>say("장소를 등록했어요.")).catch(fail);
+};
+$("mode").onchange=()=>{const m=$("mode").value==="me";$("place").hidden=m;$("hrBox").hidden=!m};
+$("start").onclick=async()=>{
+  const c=cls();let p=places[$("place").value];
+  if($("mode").value==="me"){
+    say("교수님 위치 확인 중…");
+    try{const g=(await new Promise((ok,no)=>navigator.geolocation.getCurrentPosition(ok,no,{enableHighAccuracy:true,timeout:15000,maximumAge:0}))).coords;p={name:"교수님 위치",lat:g.latitude,lng:g.longitude,r:+$("hr").value||100}}
+    catch(e){return say("위치 권한을 허용해 주세요.")}
+  }
+  if(!p)return say("장소를 먼저 등록해 주세요.");
+  const sid=c+"-"+Date.now(),b=db.batch();
+  b.set(db.doc("secret/"+c),{code:String(Math.floor(1000+Math.random()*9000))});
+  b.set(db.doc("session/"+c),{open:true,sid,lat:p.lat,lng:p.lng,r:p.r});
+  b.set(db.doc("sessions/"+sid),{sid,cls:c,place:p.name,late:+$("late").value,start:stamp()});
+  b.commit().then(()=>say(c+" 출석을 시작했어요.")).catch(fail);
+};
+$("stop").onclick=()=>db.doc("session/"+cls()).update({open:false}).then(()=>say(cls()+" 마감했어요.")).catch(fail);
+</script></body></html>
